@@ -1688,6 +1688,7 @@ function damage(g, e, v, kind) {
     v *= 3;
     if ((e.weakPopT || 0) < g.t) { e.weakPopT = g.t + 50; g.kid?.pop('ききめ ばつぐん!', e.cx, e.cy - 30, 'rainbow', 'big'); audio.lab('special', 0.6); e.flinch = 24; }
   }
+  if ((e.boss || e.big) && g.ease) v *= g.ease.boss; // 負けが続いたら ボスが こっそり やわらかく(power.js の EASE)
   e.hp -= v; e.flash = Math.max(e.flash || 0, 2); e.lastHit = kind;
   return v;
 }
@@ -2040,6 +2041,158 @@ function countKill(g, e) {
 return { WEAPON, hammerHead, freeze, WEAPONS, countKill };
 })();
 
+__M['./power.js'] = (function () {
+// スコアの経済と「桁が上がる大演出」(マッスルクライマーで8歳に一番うけた所を持ってきた。分析は
+// ../マッスルクライマー/muscle-climber/分析_8歳に好評だった理由.md)
+// - スコアはゲーム全体の合計(progress.power に保存。へらない)。万 → 億 → 兆 → … → 無量大数 の 17 の単位
+// - 単位が上がるのは「自分のメガで出したとき」。ステージの のぼり具合(とちゅう 0.3 / 0.6 / 0.9 あたり)で 1 つずつ上がるよう、
+//   メガの払い出しを 10^(D(段+進み具合) + メガの強さ) にしている(段: チュートリアル 0、星は 1〜4、最終 5)
+// - 上がったら世界を止めたまま大演出(UnitUp)。目立つ順は ①単位の漢字とよみがな ②「0が 〇こ!」 ③ほかはおまけ
+const { audio } = __M['./audio.js'];
+const { decide, takeTap } = __M['./input.js'];
+const { clearedCount, progress, saveProgress } = __M['./progress.js'];
+const UNITS = [['', ''], ['万', 'まん'], ['億', 'おく'], ['兆', 'ちょう'], ['京', 'けい'], ['垓', 'がい'], ['秭', 'じょ'], ['穣', 'じょう'],
+  ['溝', 'こう'], ['澗', 'かん'], ['正', 'せい'], ['載', 'さい'], ['極', 'ごく'], ['恒河沙', 'ごうがしゃ'], ['阿僧祇', 'あそうぎ'], ['那由他', 'なゆた'],
+  ['不可思議', 'ふかしぎ'], ['無量大数', 'むりょうたいすう']];
+const MAXP = 9.99e71;
+const unitOf = (v) => (v < 1e4 ? 0 : Math.min(UNITS.length - 1, Math.floor(Math.log10(v) / 4 + 1e-9)));
+
+// 1234567 -> "123万4567"。大きい数は上から 2 つの単位
+function fmt(v) {
+  v = Math.max(0, Math.min(MAXP, v));
+  const u = unitOf(v);
+  if (u === 0) return String(Math.round(v));
+  const top = Math.floor(v / 10 ** (4 * u) + 1e-9), rest = Math.floor((v / 10 ** (4 * u - 4)) % 1e4 + 1e-9);
+  return `${top}${UNITS[u][0]}${rest ? rest + (u > 1 ? UNITS[u - 1][0] : '') : ''}`;
+}
+
+// D(x): その場所で出るメガのだいたいの桁(10 の何乗か)。x = 段 + 進み具合(0..1)
+// チュートリアル: 万(0.4) 億(0.85)。段 t の星: 3t, 3t+1, 3t+2 番目の単位を 進み具合 0.3 / 0.6 / 0.9 で
+const KNOTS = (() => {
+  const k = [[0, 2.5], [0.4, 4.05], [0.85, 8.05]];
+  for (let t = 1; t <= 5; t++) { const u = 3 * t; k.push([t, 4 * u - 3], [t + 0.3, 4 * u + 0.05], [t + 0.6, 4 * u + 4.05], [t + 0.9, 4 * u + 8.05]); }
+  k.push([6, 69]);
+  return k;
+})();
+function D(x) {
+  x = Math.max(0, Math.min(6, x));
+  for (let i = 1; i < KNOTS.length; i++) { const [x0, y0] = KNOTS[i - 1], [x1, y1] = KNOTS[i]; if (x <= x1) return y0 + (y1 - y0) * (x - x0) / (x1 - x0); }
+  return 69;
+}
+// 段: チュートリアル 0、星はクリアした数で 1〜4(遊んだ順で決まる)、最終 5
+function tierOf(stage) {
+  if (stage.id === 'tutorial') return 0;
+  if (stage.id === 'final') return 5;
+  return Math.max(1, Math.min(4, progress.cleared[stage.id] ? clearedCount() : 1 + clearedCount()));
+}
+// 進み具合: ボスまでの道のり(さいごのチェックポイントまで)で 0〜0.75、ボス戦はボスの体力で 0.75〜1
+function stageX(g) {
+  const cps = g.stageDef.checkpoints || [0], bossF = Math.max(1, cps[cps.length - 1]);
+  const b = g.boss && !g.boss.dead && g.boss.maxHp && g.frame >= bossF - 30 ? g.boss : null; // (最終ステージのボスラッシュは道のりのうち)
+  const f = b ? 0.75 + 0.25 * Math.min(1, Math.max(0, 1 - b.hp / b.maxHp)) : 0.75 * Math.min(1, g.frame / bossF);
+  return g.tier + f;
+}
+// メガの強さ(6..40)で ±: 8 で ちょうど、16 いじょうで +0.45 桁(×2.8)、6 で -0.13 桁。こどもは早めに使うことが多いので 8 を中心に
+const powExp = (n) => Math.max(-1, Math.min(0.45, Math.log10(1.8) * (n / 4 - 2)));
+const megaPayout = (g, n) => Math.min(MAXP, 10 ** (D(stageX(g)) + powExp(n)));
+// ステージクリアのボーナス: そのステージの さいごの単位に とどく大きさ(メガをボスまで ためた子も、ステージごとに単位が上がる)
+const clearPayout = (g) => Math.min(MAXP, 10 ** (D(g.tier + 0.93)));
+// ふつうの得点(敵・宝石・れんさ)にかける倍率: メガの 1/100 万くらい(下の単位の数字が ふえて見える)
+const killMul = (g) => 10 ** (D(stageX(g)) - 6);
+
+function addPower(g, v) {
+  if (!(v > 0)) return;
+  g.score = Math.min(MAXP, g.score + v);
+  progress.power = Math.min(MAXP, (progress.power || 0) + v);
+}
+
+// ---------------------------------------------------------------- 負けが続いたら、こっそりやさしく
+// 同じステージで ゲームオーバー(コンティニュー?)になった回数で、画面には出さずに 少しずつゆるめる。クリアで 0 にもどる。
+// 4 回目(3 回負けたあと)は ハートが 1 つより へらない = ぜったいに負けない(マッスルクライマーのボス戦と同じ考え)
+const LOSE = {};
+const EASE = [{ bullet: 1, boss: 1 }, { bullet: 0.88, boss: 1.25 }, { bullet: 0.76, boss: 1.5 }, { bullet: 0.65, boss: 1.8, safe: true }];
+const easeOf = (stage) => EASE[Math.min(3, LOSE[stage.id] || 0)];
+
+// ---------------------------------------------------------------- 単位アップの大演出
+// メガのドラムロールのあと、世界が止まったまま。2 つ以上上がったら 1 つずつ(2 つめからは短め)。2.2 秒すぎたら タップ/ショットで先へ
+class UnitUp {
+  constructor(u0, to) {
+    if (to - u0 > 3) u0 = to - 2; // 長く遊ばずにたくさん上がったとき(セーブが古い等)は さいごの 2 つだけ見せる
+    this.to = to; this.next(u0, false);
+  }
+  next(u0, chain) { this.u0 = u0; this.u1 = u0 + 1; this.t = 0; this.dur = (chain ? 210 : 260); this.grp = 0; this.ev = {}; this.hue = (this.u1 * 47) % 360; this.done = false; }
+  update() {
+    const t = ++this.t, ev = (at, fn) => { if (!this.ev[at] && t >= at) { this.ev[at] = 1; fn(); } };
+    ev(1, () => { audio.lab('charge', 0.6, 0.8); audio.bgmLevel(0.15, 0.1); });
+    ev(40, () => { audio.lab('explode2', 0.9, 0.8); audio.lab('special', 1); audio.lab('cannon2', 0.6, 0.7, 0.05); });
+    ev(80, () => { audio.lab('levelup', 0.9); });
+    const g = Math.floor((t - 105) / 5) + 1; // 0 のかたまり(0000)を 1 つずつ
+    if (t >= 105 && g > this.grp && this.grp < this.u1) { this.grp = Math.min(this.u1, g); this.gT = t; audio.se('tick', 0.8); if (this.grp === this.u1) audio.lab('kira2', 0.8, 1.2); }
+    const tap = takeTap();
+    if ((decide() || tap) && t > 130 && t < this.dur - 25) this.t = this.dur - 25;
+    if (this.t >= this.dur) {
+      progress.unitShown = Math.max(progress.unitShown || 0, this.u1); saveProgress();
+      if (this.u1 < this.to) this.next(this.u1, true); else { this.done = true; audio.bgmLevel(1, 0.3); }
+    }
+  }
+  draw(ctx, label) {
+    const t = this.t, D2 = this.dur, out = Math.max(0, Math.min(1, (t - (D2 - 25)) / 25)), al = Math.min(1, t / 18) * (1 - out);
+    const W = 640, H = 480, cx = W / 2, cy = 150, BOOM = 40, k2 = t - BOOM, nu = UNITS[this.u1], ou = UNITS[this.u0], big = this.u1 >= 12;
+    const pal = big ? '#ff8ae0' : '#ff4';
+    ctx.save();
+    ctx.globalAlpha = al * 0.85; ctx.fillStyle = '#07031a'; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = al;
+    if (k2 >= 0) { // 回る光の柱と、まんなかの光、衝撃の輪
+      ctx.save(); ctx.translate(cx, cy); ctx.globalCompositeOperation = 'lighter';
+      for (let L = 0; L < 2; L++) { ctx.save(); ctx.rotate((L ? -1 : 1) * t * (L ? 0.008 : 0.015)); const n = L ? 10 : 14;
+        for (let i = 0; i < n; i++) { ctx.rotate(Math.PI * 2 / n); ctx.fillStyle = L ? `hsla(${this.hue},100%,60%,0.13)` : (i % 2 ? 'rgba(255,210,80,0.18)' : 'rgba(255,130,40,0.12)'); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(700, -60); ctx.lineTo(700, 60); ctx.fill(); }
+        ctx.restore(); }
+      const gr = ctx.createRadialGradient(0, 0, 6, 0, 0, 220); gr.addColorStop(0, 'rgba(255,250,210,0.7)'); gr.addColorStop(0.4, `hsla(${this.hue},100%,60%,0.25)`); gr.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = gr; ctx.fillRect(-230, -230, 460, 460);
+      for (let i = 0; i < 3; i++) { const q = k2 - i * 10; if (q > 0 && q < 50) { ctx.globalAlpha = al * (1 - q / 50); ctx.strokeStyle = i % 2 ? '#fff' : '#ffd040'; ctx.lineWidth = 8 * (1 - q / 50) + 1; ctx.beginPath(); ctx.arc(0, 0, 30 + q * 10, 0, 7); ctx.stroke(); } }
+      ctx.restore(); ctx.globalAlpha = al;
+    }
+    if (k2 < 0) { // ため: 古い単位がふるえる
+      const q = t / BOOM, j = (Math.random() - 0.5) * q * 10;
+      label(ctx, 'スコアが…', cx, 60, 22, '#ffe08a');
+      if (ou[0]) label(ctx, ou[0], cx + j, cy + 40, Math.min(110, 520 / ou[0].length) * (1 + q * 0.2), '#bbb');
+      ctx.globalAlpha = al * q * 0.5; ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+    } else {
+      if (ou[0] && k2 < 40) { // 古い単位がくだける
+        for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2, d = k2 * (9 + i), s = Math.max(0, 1 - k2 / 40);
+          ctx.save(); ctx.globalAlpha = al * s; ctx.translate(cx + Math.cos(a) * d, cy + 40 + Math.sin(a) * d + k2 * k2 * 0.25); ctx.rotate(k2 * 0.1 * (i % 2 ? 1 : -1)); ctx.fillStyle = '#aaa'; ctx.fillRect(-12, -12, 24, 24); ctx.restore(); } }
+      // ① いちばん目立つ: 新しい単位の漢字(ドーンと落ちてくる)とよみがな
+      const sz = Math.min(big ? 130 : 140, 560 / nu[0].length), sc = k2 < 12 ? 3 - 2 * (k2 / 12) : 1 + 0.12 * Math.sin((k2 - 12) * 0.3) * Math.exp(-(k2 - 12) / 15);
+      ctx.save(); ctx.translate(cx, cy + sz * 0.38); ctx.scale(sc, sc); label(ctx, nu[0], 0, 0, sz, big ? '#ff8ae0' : '#ff4'); ctx.restore();
+      if (k2 < 18) { ctx.globalAlpha = al * (1 - k2 / 18) * 0.9; ctx.fillStyle = '#fffbe8'; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = al; }
+      if (k2 > 18) { const a = Math.min(1, (k2 - 18) / 12); ctx.globalAlpha = al * a; label(ctx, nu[1], cx, cy - sz * 0.62, 34, '#fff'); ctx.globalAlpha = al; }
+      // ③ おまけ: 〇〇パワー とつにゅう!!
+      if (k2 > 36) { ctx.globalAlpha = al * Math.min(1, (k2 - 36) / 15) * 0.85; label(ctx, nu[0] + 'パワー とつにゅう!!', cx, cy + sz * 0.38 + 34, 20, '#ffe9a0'); ctx.globalAlpha = al; }
+      // ② 2 番めに目立つ: 1 の うしろに 0 が 〇こ!(数字は大きく、ふえるたびに はねる)+ 0000 の列
+      if (t >= 105) {
+        const y0 = cy + sz * 0.38 + 72, n = 4 * this.grp, pe = this.gT ? Math.max(0, 1 - (t - this.gT) / 9) : 0, done = this.grp >= this.u1;
+        label(ctx, '1の うしろに', cx, y0, 18, '#a8e4ff');
+        ctx.save(); ctx.font = '900 italic 64px "Dela Gothic One", "Arial Black", sans-serif'; const nw = ctx.measureText(String(n)).width; ctx.restore();
+        label(ctx, '0が', cx - nw / 2 - 40, y0 + 56, 30, '#7fd8ff');
+        ctx.save(); ctx.translate(cx, y0 + 60); const s2 = 1 + pe * 0.35 + (done ? 0.04 * Math.sin(t * 0.2) : 0); ctx.scale(s2, s2); label(ctx, String(n), 0, 0, 64, '#7fd8ff'); ctx.restore();
+        label(ctx, 'こ!', cx + nw / 2 + 34, y0 + 56, 30, '#7fd8ff');
+        const per = 6, rows = []; let cur = '1'; for (let i = 0; i < this.grp; i++) { if (i && i % per === 0) { rows.push(cur); cur = ''; } cur += (cur ? ' ' : '') + '0000'; } rows.push(cur);
+        ctx.save(); ctx.font = 'bold 17px monospace'; ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = '#000';
+        rows.forEach((s, i) => { const yy = y0 + 92 + i * 20; ctx.strokeText(s, cx, yy); ctx.fillStyle = i === rows.length - 1 && !done ? '#fff' : '#9fe0ff'; ctx.fillText(s, cx, yy); });
+        ctx.restore();
+      }
+      // ③ おまけ: 単位のはしご(前 → いま → つぎ)
+      if (k2 > 60) { ctx.globalAlpha = al * 0.7; const cells = [this.u1 - 1, this.u1, this.u1 + 1].filter((i) => i >= 1 && i < UNITS.length);
+        cells.forEach((i, n2) => { const x = cx + (n2 - (cells.length - 1) / 2) * 110, me = i === this.u1;
+          ctx.save(); ctx.font = `bold ${me ? 20 : 15}px sans-serif`; ctx.textAlign = 'center'; ctx.fillStyle = me ? pal : i > this.u1 ? '#8888a0' : '#ffe08a'; ctx.fillText(UNITS[i][0], x, 455); if (i > this.u1) { ctx.font = '11px sans-serif'; ctx.fillText('つぎは', x, 437); } ctx.restore(); });
+        ctx.globalAlpha = al; }
+      if (t > 130 && out === 0 && Math.floor(t / 15) % 3) { ctx.save(); ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'right'; ctx.fillStyle = '#fff'; ctx.fillText('タップで つづける', 630, 474); ctx.restore(); }
+    }
+    ctx.restore();
+  }
+}
+
+return { UNITS, MAXP, unitOf, fmt, tierOf, stageX, megaPayout, clearPayout, killMul, addPower, LOSE, EASE, easeOf, UnitUp };
+})();
+
 __M['./mega.js'] = (function () {
 // MEGA: the big "save it up, save it up, LET IT ALL OUT" (modelled on Muscle Climber's pump + rush).
 // Gems from destroyed enemies fill the MEGA power (0..40). Whenever the player likes (X / the MEGA button) and the
@@ -2055,6 +2208,10 @@ const { SPR, draw } = __M['./assets.js'];
 const { audio } = __M['./audio.js'];
 const { damage, vib } = __M['./combat.js'];
 const { hammerHead } = __M['./weapons.js'];
+const { UnitUp, addPower, fmt: fmtPower, megaPayout, unitOf } = __M['./power.js'];
+const { progress, saveProgress } = __M['./progress.js'];
+const fmt = fmtPower; // (kid.js / scenes.js は mega.js から読む)
+
 const MEGA = { max: 40, min: 6, gem: 0.12, bigGem: 1, bossMul: 1.6 };
 // every weapon has its own MEGA BURST (same power rules, its own show + a bonus):
 //   beam    メガバースト     bolts of light, white blast
@@ -2071,7 +2228,6 @@ const MW = {
   drill: { name: 'メガ・ドリル', col: '#ffd040', rgb: '255,210,80', band: 'rgba(140,100,0,0.9)', say: ['ギュイン', 'ガリガリ', 'ズガガ', 'ギュイーン'] },
 };
 const lvOf = (p) => Math.max(1, Math.min(5, Math.floor(p / 8) + 1));
-const payoutOf = (p) => Math.round(1000 * Math.pow(1.8, p / 4) / 100) * 100;
 const bossDmgOf = (p) => MEGA.bossMul * Math.pow(p, 1.5);
 // damage to every normal enemy on screen: a small MEGA clears the small fry, a big one clears everything
 const megaDmgOf = (p) => 6 * Math.pow(1.8, p / 4);
@@ -2098,7 +2254,7 @@ class Mega {
     const lvl = lvOf(n), hits = Math.max(4, Math.min(Math.round(n), 24));
     const pd = Math.round(Math.min(96, 27 + n * 2.2)); // frames of volley
     const w = MW[g.charger.weapon] ? g.charger.weapon : 'beam';
-    this.r = { n, lvl, hits, pd, t: 0, hit: 0, up: false, payout: payoutOf(n), shown: 0, disp: 0, bolts: [], rings: [], roll: null, cheer: false, w, m: MW[w], locks: [], fan: [], cracks: [] };
+    this.r = { n, lvl, hits, pd, t: 0, hit: 0, up: false, payout: megaPayout(g, n), shown: 0, disp: 0, bolts: [], rings: [], roll: null, cheer: false, w, m: MW[w], locks: [], fan: [], cracks: [] };
     this.power = 0; this.active = true; this.count++;
     p.inv = Math.max(p.inv, 1);
     g.charger.t = 0; g.charger.level = 0; audio.chargeStop();
@@ -2111,6 +2267,7 @@ class Mega {
 
   // one frame while active (the world is frozen meanwhile)
   update() {
+    if (this.uu) { this.uu.update(); if (this.uu.done) { this.uu = null; this.end(); } return; }
     const g = this.g, r = this.r, p = g.p;
     r.t++;
     const targets = [...g.enemies].filter((e) => e.cy > -20 && e.cy < 500 && e.cx > -20 && e.cx < 660);
@@ -2152,7 +2309,7 @@ class Mega {
           const d = bossDmgOf(r.n) * (open ? 2 : 1) * (weak ? 1.5 : 1);
           damage(g, e, d, 'mega');
           if (weak) g.kid.pop('ききめ ばつぐん!', e.cx, e.cy - 70, 'rainbow', 'big');
-          if (open) g.kid.pop('弱点!!', e.cx, e.cy - 40, '#f44', 'big');
+          if (open) { g.kid.pop('弱点!!', e.cx, e.cy - 40, '#f44', 'big'); r.weakHit = true; }
           g.kid.pop(`${Math.round(d)}`, e.cx, e.cy, '#fff', 'big');
           if (r.w === 'ice') e.chill = Math.max(e.chill || 0, 200);
         } else { damage(g, e, megaDmgOf(r.n), 'mega'); if (e.hp < 0) kills++; else { g.kid.pop('カキン', e.cx, e.cy - 20, '#9cf', 'small'); if (r.w === 'ice') e.frozen = Math.max(e.frozen || 0, 240); } }
@@ -2161,6 +2318,12 @@ class Mega {
       for (const e of [...g.enemies]) if (e.lastHit === 'mega' && e.hp < 0 && !e.boss && !e.big && e.cy >= -60 && e.cy <= 540) g.killEnemy(e);
       for (const b of g.bullets.list) { g.kid.bulletGem(b.cx, b.cy); g.bullets.pool.free(b); }
       g.mega.lastKills = kills;
+      // 出しどころのボーナス(マッスルクライマーの金のサンドバッグにあたる「ここで出すと得」):
+      //   敵がたくさんいる時は 1 体ごとに ×0.15(最大 ×3)、ボスの弱点が開いている時は ×2。ためるだけが正解にならないように
+      const crowd = kills >= 3 ? Math.min(3, 1 + kills * 0.15) : 1;
+      if (crowd > 1) { r.payout *= crowd; g.kid.pop(`まとめて ${kills}体! ×${crowd.toFixed(1)}`, 320, 340, 'rainbow', 'big'); }
+      if (r.weakHit) { r.payout *= 2; g.kid.pop('弱点で メガ! ×2', 320, 370, '#ff4', 'big'); }
+      r.shown = r.payout;
       if (r.w !== 'ice') for (let i = 0; i < 6 + r.lvl * 3; i++) g.fx.push({ kind: 'explo', x: 40 + Math.random() * 560, y: 30 + Math.random() * 380, t: -Math.floor(Math.random() * 30), dur: 32, scale: 1.5 + Math.random() * 1.5 });
       r.rings.push({ x: r.w === 'hammer' ? 320 : p.cx, y: r.w === 'hammer' ? 240 : p.cy, t: 0 });
       if (r.lvl >= 3) for (let i = 0; i < r.lvl; i++) r.rings.push({ x: 80 + Math.random() * 480, y: 60 + Math.random() * 240, t: -6 - i * 8, small: true });
@@ -2194,10 +2357,18 @@ class Mega {
 
   finish() {
     const g = this.g, r = this.r;
-    g.score += r.payout; this.best = Math.max(this.best, r.payout);
-    g.p.inv = Math.max(g.p.inv, 60);
+    addPower(g, r.payout); this.best = Math.max(this.best, r.payout);
     g.kid.pop(`+${fmt(r.payout)}`, 320, 250, '#ff4', 'big');
-    this.active = false; this.r = null;
+    this.r = null;
+    // スコアの単位が上がった: 世界を止めたまま大演出(power.js)
+    const shown = progress.unitShown || 0, now = unitOf(progress.power || 0);
+    if (now > shown) { this.uu = new UnitUp(shown, now); return; }
+    saveProgress();
+    this.end();
+  }
+  end() {
+    this.g.p.inv = Math.max(this.g.p.inv, 60);
+    this.active = false;
     audio.bgmLevel(1, 0.2);
   }
 
@@ -2302,13 +2473,6 @@ function drillShape(ctx, x, y, s, t, rot = 0) {
   ctx.save(); ctx.globalCompositeOperation = 'lighter'; for (let i = 0; i < 3; i++) { const a = t * 0.5 + i * 2.1; draw(ctx, SPR.sparkWhite, x + Math.cos(a) * 10 * s, y - 14 * s + Math.sin(a) * 4 * s, { scale: 0.08 * s, add: true }); } ctx.restore();
 }
 
-// 1234567 -> "123万4567" (big numbers with 万 / 億, like Muscle Climber)
-function fmt(v) {
-  v = Math.round(v);
-  if (v >= 1e8) { const o = Math.floor(v / 1e8), m = Math.floor((v % 1e8) / 1e4); return `${o}億${m ? m + '万' : ''}`; }
-  if (v >= 1e4) { const m = Math.floor(v / 1e4), r = v % 1e4; return `${m}万${r ? r : ''}`; }
-  return String(v);
-}
 // bold game-style label: black outline + gradient fill
 function label(ctx, text, x, y, size, color = '#fff') {
   ctx.save(); ctx.font = `900 italic ${size}px "Dela Gothic One", "Arial Black", sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
@@ -2317,7 +2481,7 @@ function label(ctx, text, x, y, size, color = '#fff') {
   ctx.fillText(text, x, y); ctx.restore();
 }
 
-return { MEGA, payoutOf, bossDmgOf, megaDmgOf, Mega, fmt, label };
+return { fmt, MEGA, bossDmgOf, megaDmgOf, Mega, label };
 })();
 
 __M['./pad.js'] = (function () {
@@ -3202,6 +3366,8 @@ const { vib } = __M['./combat.js'];
 const { freeImg, ready } = __M['./free.js'];
 const { hasTouch, portrait } = __M['./input.js'];
 const { MEGA, fmt, label } = __M['./mega.js'];
+const { addPower, killMul } = __M['./power.js'];
+const { progress } = __M['./progress.js'];
 const { WEAPON } = __M['./weapons.js'];
 const KID = { hearts: 5, invAfterHit: 150, bulletSpeed: 0.72 };
 const HEART = 255 / KID.hearts;
@@ -3228,6 +3394,7 @@ class Kid {
     const g = this.g, p = g.p;
     if (g.mega.active) return;
     p.life -= HEART;
+    if (g.ease?.safe && p.life <= 0.5) p.life = HEART * 0.6; // 4 回目: ハートは 1 つより へらない(こっそり。power.js の EASE)
     if (p.life <= 0.5) p.life = -1; // dead (updatePlayer kills the ship when life < 0)
     p.inv = KID.invAfterHit;
     this.hits++;
@@ -3246,7 +3413,7 @@ class Kid {
     }
     const chain = depth + 1;
     if (chain >= 2) {
-      this.g.score += 100 * chain;
+      addPower(this.g, 100 * chain * killMul(this.g));
       if (PRAISE[chain]) this.praise(chain, e.cx, e.cy - 30);
       else if (chain >= 3) this.pop(`${chain}れんさ`, e.cx, e.cy - 20, '#ff4', 'small');
     }
@@ -3298,7 +3465,7 @@ class Kid {
         m.x += (dx / d) * sp; m.y += (dy / d) * sp;
         if (d < 26) {
           m.got = true;
-          g.score += m.big ? 1000 : m.small ? 20 : 100;
+          addPower(g, (m.big ? 1000 : m.small ? 20 : 100) * killMul(g));
           g.mega.add(m.big ? MEGA.bigGem : m.small ? MEGA.gem * 0.3 : MEGA.gem);
           audio.se('gem', m.small ? 0.3 : 0.6);
         }
@@ -3317,7 +3484,7 @@ class Kid {
       if (d < 28 && p.alive) {
         k.got = true;
         if (k.cap) { g.charger.addEnergy(6); this.pop('エネルギー +6', px, py - 40, '#8ff', 'small'); }
-        else if (this.hearts < KID.hearts) { p.life = Math.min(255, (this.hearts + 1) * HEART); this.pop('ハート +1', px, py - 40, '#f6a'); } else { g.score += 5000; this.pop('+5000', px, py - 40, '#fff'); }
+        else if (this.hearts < KID.hearts) { p.life = Math.min(255, (this.hearts + 1) * HEART); this.pop('ハート +1', px, py - 40, '#f6a'); } else { const v = 5000 * killMul(g); addPower(g, v); this.pop('+' + fmt(v), px, py - 40, '#fff'); }
         audio.se('heal', 1);
       }
       if (k.y > 520) k.got = true;
@@ -3395,8 +3562,9 @@ class Kid {
     // score (top right, big numbers with 万 / 億) + ships left
     ctx.save(); ctx.textAlign = 'right';
     ctx.font = '900 26px "Arial Black", sans-serif'; ctx.lineWidth = 5; ctx.strokeStyle = '#000'; ctx.lineJoin = 'round';
-    if (g.score > (this.lastScore ?? 0)) this.scoreBump = 6; this.lastScore = g.score; if (this.scoreBump > 0) this.scoreBump--;
-    const sc = fmt(Math.max(0, g.score)), sb = 1 + (this.scoreBump || 0) * 0.025; // the score bumps when it goes up
+    const tot = progress.power || 0; // ゲーム全体の合計(へらない。単位が上がると大演出: power.js)
+    if (tot > (this.lastScore ?? 0)) this.scoreBump = 6; this.lastScore = tot; if (this.scoreBump > 0) this.scoreBump--;
+    const sc = fmt(tot), sb = 1 + (this.scoreBump || 0) * 0.025; // the score bumps when it goes up
     ctx.save(); ctx.translate(634, 28); ctx.scale(sb, sb); ctx.strokeText(sc, 0, 0); ctx.fillStyle = sb > 1 ? '#fff6a0' : '#e8fff0'; ctx.fillText(sc, 0, 0); ctx.restore();
     ctx.font = 'bold 13px sans-serif'; ctx.lineWidth = 3; const lv = `のこり ${Math.max(0, g.lives)}`; ctx.strokeText(lv, 634, 84); ctx.fillStyle = '#9cf'; ctx.fillText(lv, 634, 84);
     ctx.restore();
@@ -3713,7 +3881,8 @@ const { countKill } = __M['./weapons.js'];
 const { Lv3Show } = __M['./unlock.js'];
 const { hasLv3, progress, saveProgress } = __M['./progress.js'];
 const { KID, Kid } = __M['./kid.js'];
-const { Mega } = __M['./mega.js'];
+const { Mega, label } = __M['./mega.js'];
+const { LOSE, UnitUp, addPower, clearPayout, easeOf, fmt, killMul, tierOf, unitOf } = __M['./power.js'];
 const { Launch } = __M['./launch.js'];
 const { drawGear, tintedShip } = __M['./shiplook.js'];
 const { freeImg, ready } = __M['./free.js'];
@@ -3744,7 +3913,8 @@ class Game {
     this.score = opts.score ?? 0;
     this.combo = 0; this.comboT = 0; this.maxCombo = 0;
     this.frame = opts.startFrame ?? 0; this.t = 0;
-    this.enemies = new Pool(80); this.bullets = new Bullets(); this.bullets.speedScale = KID.bulletSpeed;
+    this.enemies = new Pool(80); this.bullets = new Bullets();
+    this.tier = tierOf(stageDef); this.ease = easeOf(stageDef); this.bullets.speedScale = KID.bulletSpeed * this.ease.bullet;
     this.shots = new Pool(128); this.blasts = new Pool(48);
     this.fx = []; this.sparks = [];
     this.kid = new Kid(this); this.noDamageBase = false; this.show = new Show(this);
@@ -3789,12 +3959,19 @@ class Game {
     if (this.comboT > 0) this.comboT--; else { this.maxCombo = Math.max(this.maxCombo, this.combo); this.combo = 0; }
     if (p.alive) this.frame++;
     if (this.stageClear) { // the ship blasts off (launch.js), then the result screen
+      if (!this.clearBonus) { // クリアボーナス。スコアの単位が上がったら、飛び立つ前に大演出(power.js)
+        this.clearBonus = true; const v = clearPayout(this); addPower(this, v);
+        this.kid.pop(`クリア ボーナス +${fmt(v)}`, 320, 220, '#ff4', 'big');
+        const shown = progress.unitShown || 0, now = unitOf(progress.power || 0);
+        if (now > shown) { this.mega.uu = new UnitUp(shown, now); this.mega.active = true; return; }
+        saveProgress();
+      }
       this.clearT++;
       if (!this.launch && p.alive && this.state === 'play') this.launch = new Launch(this);
       if (this.launch?.done && this.state === 'play') { this.state = 'clear'; this.stateT = 0; }
     }
     if (this.state === 'dead' && this.stateT > 120) {
-      if (this.lives <= 0) { this.state = 'gameover'; this.stateT = 0; } else this.respawn();
+      if (this.lives <= 0) { this.state = 'gameover'; this.stateT = 0; LOSE[this.stageDef.id] = (LOSE[this.stageDef.id] || 0) + 1; } else this.respawn();
     }
   }
   tickFx() {
@@ -3829,6 +4006,7 @@ class Game {
     const cps = this.stageDef.checkpoints || [0];
     this.frame = Math.max(...cps.filter((f) => f <= this.frame)); this.lastTableF = -1;
     this.enemies.clear(); this.bullets.clear(); this.boss = null; this.stageClear = false; this.battle = true; this.bossDead = false; this.launch = null;
+    this.ease = easeOf(this.stageDef); this.bullets.speedScale = KID.bulletSpeed * this.ease.bullet; // こっそりやさしく(power.js)
     this.stageDef.onContinue?.(this);
     Object.assign(this.p, newPlayer(), { inv: 240 });
     this.charger.refill();
@@ -3906,7 +4084,7 @@ class Game {
   // ---------------------------------------------------------------- collisions
   collide() {
     const p = this.p, px = p.x, py = p.y;
-    const hitScore = () => { this.score += Math.max(1, Math.trunc(this.combo / 10)); this.combo++; this.comboT = 255; };
+    const hitScore = () => { addPower(this, Math.max(1, Math.trunc(this.combo / 10)) * killMul(this)); this.combo++; this.comboT = 255; };
     const canHurt = p.inv <= 0 && p.alive && !debug.on && !this.noDamage;
     for (const e of this.enemies) {
       // body: touching an enemy (or a part of it) costs a heart and knocks the ship back
@@ -4018,6 +4196,7 @@ class Game {
     this.freeze?.draw?.(ctx);
     this.show.drawCards(ctx);
     this.kid.drawHud(ctx);
+    this.mega.uu?.draw(ctx, label); // スコアの単位が上がった大演出は いちばん上
   }
 
   drawPlayer(ctx) {
@@ -6486,6 +6665,7 @@ const { Game, H, W } = __M['./game.js'];
 const { cancel, decide, hasTouch, isPressed, portrait, takeTap } = __M['./input.js'];
 const { debug } = __M['./save.js'];
 const { fmt, label } = __M['./mega.js'];
+const { LOSE } = __M['./power.js'];
 const { freeImg, ready } = __M['./free.js'];
 const { SPR, draw } = __M['./assets.js'];
 const { RIG } = __M['./rig.js'];
@@ -6800,6 +6980,7 @@ class ResultScene {
     this.newWeapon = s.reward && !progress.weapons.includes(s.reward) ? s.reward : null;
     if (this.newWeapon) progress.weapons.push(s.reward);
     if (s.id === 'tutorial') progress.tutorial = true; else progress.cleared[s.id] = true;
+    LOSE[s.id] = 0; // 勝ったら やさしさを もとにもどす
     progress.best[s.id] = Math.max(progress.best[s.id] || 0, g.score);
     saveProgress();
     this.t = 0; audio.playBgm('result');
@@ -6871,7 +7052,7 @@ const ENDING = [
   ['あそんでくれて ありがとう!', 26, '#8f8'],
 ];
 class EndingScene {
-  constructor() { this.t = 0; audio.playBgm('result'); this.total = Object.values(progress.best).reduce((a, b) => a + b, 0); progress.ending = true; saveProgress(); }
+  constructor() { this.t = 0; audio.playBgm('result'); this.total = progress.power || 0; progress.ending = true; saveProgress(); }
   update() {
     this.t++;
     if (this.t > 600 && (decide() || takeTap())) { audio.stopBgm(); go(new TitleScene()); }
