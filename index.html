@@ -1897,7 +1897,8 @@ const lockon = {
     if (ch.level === 3) {
       let n = 0;
       for (const e of g.enemies) if (!ch.locks.has(e) && onScreen(e) && !e.gone && !e.noTarget) { ch.locks.add(e); e.lockT = 0; n++; }
-      if (n) { audio.se('cursor', 0.8); if (n >= 3) g.kid.pop('ぜんぶ ロック!', x, y - 70, '#60ff90', 'small'); }
+      if (n) audio.se('cursor', 0.8);
+      if (!ch.allLock) { ch.allLock = true; g.kid.pop('ぜんぶ ロック!', x, y - 70, '#60ff90', 'big'); audio.lab('kira2', 0.6, 1.3); } // once, the moment Lv3 is reached
       return;
     }
     if (ch.level < 1 || ch.locks.size >= max || g.t % 6) return;
@@ -1910,6 +1911,7 @@ const lockon = {
     if (best) { ch.locks.add(best); best.lockT = 0; audio.se('cursor', 0.6); }
   },
   release(g, ch, x, y, lv, mul) {
+    ch.allLock = false;
     const targets = [...ch.locks];
     if (!targets.length) { for (const dx of [-14, 14]) ch.atks.push({ w: 'lockon', kind: 'laser', x0: x + dx, y0: y, t: 0, target: null, tx: x + dx, ty: -40, mul, trail: [] }); }
     for (const e of targets) for (let k = 0; k < (lv === 3 ? 2 : 1); k++) {
@@ -3157,7 +3159,7 @@ const LVCOL = ['#fff', '#6cf', '#fd4', '#f53'];
 const FLOW = ['sparkBlue', 'sparkBlue', 'sparkWhite', 'sparkWhite']; // star flares flowing in (never look like bullets)
 const LVNAME = {
   beam: ['', 'Lv1 たま', 'Lv2 ビーム', 'Lv3 ごくぶとビーム'], hammer: ['', 'Lv1 なげる', 'Lv2 ぶんまわし', 'Lv3 ギガハンマー'],
-  lockon: ['', 'Lv1 ロック2', 'Lv2 ロック6', 'Lv3 ロック14'], ice: ['', 'Lv1 アイス', 'Lv2 3方向', 'Lv3 ぜんぶ こおらせる'], drill: ['', 'Lv1 ドリル', 'Lv2 ダブル', 'Lv3 ギガドリル'],
+  lockon: ['', 'Lv1 ロック2', 'Lv2 ロック6', 'Lv3 ぜんぶロック'], ice: ['', 'Lv1 アイス', 'Lv2 5方向', 'Lv3 ぜんぶ こおらせる'], drill: ['', 'Lv1 ドリル', 'Lv2 ダブル', 'Lv3 ギガドリル'],
 };
 
 class Charger {
@@ -3179,7 +3181,7 @@ class Charger {
     audio.se('decide', 0.8);
     this.g.kid?.pop(WEAPON.NAME[this.weapon], this.g.p.x, this.g.p.y - 60, WEAPON.COLOR[this.weapon], 'small');
   }
-  reset() { this.t = 0; this.level = 0; this.lvT = 0; this.locks.clear(); audio.chargeStop(); }
+  reset() { this.t = 0; this.level = 0; this.lvT = 0; this.locks.clear(); this.allLock = false; audio.chargeStop(); }
   refill() { for (const w in this.energy) this.energy[w] = TUNE.energyMax; }
   addEnergy(n) { // energy capsule: to the selected special weapon, else to the emptiest one
     const owned = this.weapons.filter((w) => w !== 'beam');
@@ -3294,7 +3296,7 @@ const { vib } = __M['./combat.js'];
 const { decide } = __M['./input.js'];
 const { label } = __M['./mega.js'];
 const { WEAPON, WEAPONS } = __M['./weapons.js'];
-const LV3 = { beam: 'ごくぶとビーム', hammer: 'ギガハンマー', lockon: 'ロック14', ice: '全部 こおらせる', drill: 'ギガドリル' };
+const LV3 = { beam: 'ごくぶとビーム', hammer: 'ギガハンマー', lockon: 'ぜんぶ ロック', ice: '全部 こおらせる', drill: 'ギガドリル' };
 class Lv3Show {
   constructor(g, w) { this.g = g; this.w = w; this.t = 0; this.active = true; g.charger.reset(); audio.bgmLevel(0.25, 0.2); audio.lab('charge', 0.8, 0.9); vib([40, 40, 40]); }
   update() {
