@@ -1749,7 +1749,7 @@ __M['./weapons.js'] = (function () {
 // The five weapons. Every one is fired with the charge shot (hold, release); the level reached picks the form.
 //   beam   (blue, normal mode, no energy)  Lv1 orb / Lv2 beam / Lv3 huge beam (Lv3 unlocked in the first normal stage)
 //   hammer (red, from the original's red mode)  Lv1 throw on the chain / Lv2 spin around the ship / Lv3 giant slam
-//   lockon (green, from the original's green mode)  charging LOCKS enemies (2 / 6 / 14), releasing fires homing lasers
+//   lockon (green, from the original's green mode)  charging LOCKS enemies (2 / 6 / all on screen), releasing fires homing lasers
 //   ice    (cyan)  Lv1 shard / Lv2 3-way shards (frozen enemies stop, block bullets, shatter) / Lv3 freeze the screen
 //   drill  (yellow)  piercing drills, strong against armour: Lv1 one / Lv2 two / Lv3 a giant drill through everything
 // Special weapons use energy (see charge.js); damage always goes through combat.js damage().
@@ -1890,9 +1890,16 @@ const hammer = {
 const LOCK_MAX = [0, 2, 6, 14];
 const lockon = {
   // while charging: lock the nearest unlocked enemy ahead every 6 frames, up to the level's maximum
+  // Lv3: EVERYTHING on screen is locked at once (and anything that comes in while you hold)
   charging(g, ch, x, y) {
     const max = LOCK_MAX[ch.level];
     for (const e of ch.locks) if (e.dead || !onScreen(e)) ch.locks.delete(e);
+    if (ch.level === 3) {
+      let n = 0;
+      for (const e of g.enemies) if (!ch.locks.has(e) && onScreen(e) && !e.gone && !e.noTarget) { ch.locks.add(e); e.lockT = 0; n++; }
+      if (n) { audio.se('cursor', 0.8); if (n >= 3) g.kid.pop('ぜんぶ ロック!', x, y - 70, '#60ff90', 'small'); }
+      return;
+    }
     if (ch.level < 1 || ch.locks.size >= max || g.t % 6) return;
     let best = null, bd = 1e9;
     for (const e of g.enemies) {
@@ -1992,20 +1999,22 @@ function freeze(g, e, frames) {
 }
 
 // ---------------------------------------------------------------- drill (yellow)
+const GIANT = 9; // Lv3 drill size: about half the screen (144 x 290 px)
 const drill = {
   release(g, ch, x, y, lv, mul) {
     audio.se('release2', 0.6); audio.lab('heavy3', 0.6, 1.3); vib(30);
-    if (lv === 3) { ch.atks.push({ w: 'drill', kind: 'giant', x, y: y - 30, vy: -3, t: 0, hit: new Map(), mul }); return; }
+    if (lv === 3) { ch.atks.push({ w: 'drill', kind: 'giant', x, y: y - 140, vy: -2, t: 0, hit: new Map(), mul }); return; }
     const xs = lv === 2 ? [-16, 16] : [0];
     for (const dx of xs) ch.atks.push({ w: 'drill', kind: 'drill', x: x + dx, y: y - 20, vy: -8, t: 0, hit: new Set(), left: lv === 2 ? 6 : 3, mul });
   },
   update(g, a) {
-    if (a.kind === 'giant') { // a huge drill grinds its way up the screen
-      a.vy = Math.max(-9, a.vy - 0.25); a.y += a.vy; a.x += (g.p.x - a.x) * 0.05;
-      for (const e of g.enemies) if ((a.hit.get(e) || 0) <= g.t && hitAny(e, a.x, a.y, 50)) { a.hit.set(e, g.t + 6); damage(g, e, 5 * a.mul, 'drill'); g.pfx.spawn(e.cx, e.cy + 20, 1, 4); }
-      for (const b of g.bullets.list) if (Math.abs(b.cx - a.x) < 50 && Math.abs(b.cy - a.y) < 60) { g.bullets.pool.free(b); g.kid.bulletGem(b.cx, b.cy); }
-      if (g.t % 3 === 0) { g.shakeMag = Math.max(g.shakeMag, 2); audio.se('tick', 0.5); }
-      if (a.y < -120) a.dead = true;
+    if (a.kind === 'giant') { // a huge drill (about half the screen) grinds its way up
+      a.vy = Math.max(-8, a.vy - 0.2); a.y += a.vy; a.x += (g.p.x - a.x) * 0.05;
+      const inDrill = (x, y, r) => y > a.y - 18 * GIANT - r && y < a.y + 6 * GIANT + r && Math.abs(x - a.x) < 8 * GIANT * Math.min(1, (y - (a.y - 18 * GIANT)) / (22 * GIANT) + 0.25) + r;
+      for (const e of g.enemies) if ((a.hit.get(e) || 0) <= g.t && (inDrill(e.cx, e.cy, e.r) || (e.parts && e.parts().some((pt) => pt.on && inDrill(pt.x, pt.y, pt.r))))) { a.hit.set(e, g.t + 6); damage(g, e, 5 * a.mul, 'drill'); g.pfx.spawn(e.cx, e.cy + 20, 1, 4); }
+      for (const b of g.bullets.list) if (inDrill(b.cx, b.cy, 6)) { g.bullets.pool.free(b); g.kid.bulletGem(b.cx, b.cy); }
+      if (g.t % 3 === 0) { g.shakeMag = Math.max(g.shakeMag, 3); audio.se('tick', 0.5); }
+      if (a.y + 14 * GIANT < 0) a.dead = true;
       return;
     }
     a.vy = Math.max(-16, a.vy - 0.6); a.y += a.vy;
@@ -2013,7 +2022,7 @@ const drill = {
     if (a.y < -40) a.dead = true;
   },
   draw(ctx, g, a) {
-    const s = a.kind === 'giant' ? 3.2 : 1;
+    const s = a.kind === 'giant' ? GIANT : 1;
     ctx.save(); ctx.translate(a.x, a.y); ctx.scale(s, s);
     const gr = ctx.createLinearGradient(-8, 0, 8, 0); gr.addColorStop(0, '#7a5a10'); gr.addColorStop(0.5, '#fff0a0'); gr.addColorStop(1, '#7a5a10');
     ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(0, -18); ctx.lineTo(8, 4); ctx.lineTo(-8, 4); ctx.closePath(); ctx.fill();
@@ -2024,7 +2033,7 @@ const drill = {
     // sparks spiralling off the tip + a light cone ahead of the giant drill
     ctx.save(); ctx.globalCompositeOperation = 'lighter';
     for (let i = 0; i < (a.kind === 'giant' ? 6 : 2); i++) { const ang = g.t * 0.6 + i * 2.1, r = 8 * s; draw(ctx, SPR.sparkWhite, a.x + Math.cos(ang) * r, a.y - 10 * s + Math.sin(ang) * r * 0.4, { scale: 0.1 * Math.sqrt(s), add: true, alpha: 0.8 }); }
-    if (a.kind === 'giant') draw(ctx, SPR.flareWhite, a.x, a.y - 60, { scale: 0.8, sy: 1.4, add: true, alpha: 0.35 });
+    if (a.kind === 'giant') draw(ctx, SPR.flareWhite, a.x, a.y - 20 * s, { scale: 0.3 * s, sy: 1.4, add: true, alpha: 0.35 });
     ctx.restore();
   },
 };
@@ -6183,7 +6192,7 @@ function junkGolem(g, X) {
         if (p.state === 'fly') { p.x += (ox - p.x) * 0.08; p.y += (oy - p.y) * 0.08; if (Math.hypot(ox - p.x, oy - p.y) < 6) p.state = 'orbit'; }
         else if (p.state === 'orbit') { p.x = ox; p.y = oy; if (e.cs === 'hover' && p.t % 210 === p.slot * 35 && p.y > 0) shoot(g, 1, 3.0, 4, p.x - 8, p.y); }
         else if (p.state === 'aim') { p.x = ox; p.y = oy; if (p.t - p.st > 45) { p.state = 'thrown'; const d = Math.hypot(p.tx - p.x, p.ty - p.y) || 1; p.vx = (p.tx - p.x) / d * 7; p.vy = (p.ty - p.y) / d * 7; audio.se('release1', 0.7); } }
-        else if (p.state === 'thrown') { p.x += p.vx; p.y += p.vy; p.rot += 0.2; if (p.y > 520 || p.x < -60 || p.x > 700) { p.state = 'fly'; } }
+        else if (p.state === 'thrown') { p.x += p.vx; p.y += p.vy; p.rot += 0.2; if (p.y > 520 || p.y < -100 || p.x < -60 || p.x > 700) { p.state = 'fly'; } /* (thrown upward it used to fly away forever) */ }
         if (p.hp < 0 && !p.gone) { p.gone = true; p.dead = true; g.explosion(p.x, p.y, 'M'); g.kid.onKill(p, 0); g.blast(p.x, p.y, 0); audio.se('enemyDown', 0.8); }
         if (e.dead || e.cs === 'dying') p.dead = true;
         sync(p);
