@@ -2219,7 +2219,7 @@ const { SPR, draw } = __M['./assets.js'];
 const { audio } = __M['./audio.js'];
 const { damage, vib } = __M['./combat.js'];
 const { hammerHead } = __M['./weapons.js'];
-const { UnitUp, addPower, fmt: fmtPower, megaPayout, unitOf } = __M['./power.js'];
+const { addPower, fmt: fmtPower, megaPayout, unitOf } = __M['./power.js'];
 const { progress, saveProgress } = __M['./progress.js'];
 const fmt = fmtPower; // (kid.js / scenes.js は mega.js から読む)
 
@@ -2371,9 +2371,7 @@ class Mega {
     addPower(g, r.payout); this.best = Math.max(this.best, r.payout);
     g.kid.pop(`+${fmt(r.payout)}`, 320, 250, '#ff4', 'big');
     this.r = null;
-    // スコアの単位が上がった: 世界を止めたまま大演出(power.js)
-    const shown = progress.unitShown || 0, now = unitOf(progress.power || 0);
-    if (now > shown) { this.uu = new UnitUp(shown, now); return; }
+    progress.unitShown = unitOf(progress.power || 0); // (the big "unit up" show was removed: too much)
     saveProgress();
     this.end();
   }
@@ -3893,7 +3891,7 @@ const { Lv3Show } = __M['./unlock.js'];
 const { hasLv3, progress, saveProgress } = __M['./progress.js'];
 const { KID, Kid } = __M['./kid.js'];
 const { Mega, label } = __M['./mega.js'];
-const { LOSE, UnitUp, addPower, clearPayout, easeOf, fmt, killMul, tierOf, unitOf } = __M['./power.js'];
+const { LOSE, addPower, clearPayout, easeOf, fmt, killMul, tierOf, unitOf } = __M['./power.js'];
 const { Launch } = __M['./launch.js'];
 const { drawGear, tintedShip } = __M['./shiplook.js'];
 const { freeImg, ready } = __M['./free.js'];
@@ -3970,11 +3968,10 @@ class Game {
     if (this.comboT > 0) this.comboT--; else { this.maxCombo = Math.max(this.maxCombo, this.combo); this.combo = 0; }
     if (p.alive) this.frame++;
     if (this.stageClear) { // the ship blasts off (launch.js), then the result screen
-      if (!this.clearBonus) { // クリアボーナス。スコアの単位が上がったら、飛び立つ前に大演出(power.js)
+      if (!this.clearBonus) { // クリアボーナス
         this.clearBonus = true; const v = clearPayout(this); addPower(this, v);
         this.kid.pop(`クリア ボーナス +${fmt(v)}`, 320, 220, '#ff4', 'big');
-        const shown = progress.unitShown || 0, now = unitOf(progress.power || 0);
-        if (now > shown) { this.mega.uu = new UnitUp(shown, now); this.mega.active = true; return; }
+        progress.unitShown = unitOf(progress.power || 0); // (the big "unit up" show was removed: too much)
         saveProgress();
       }
       this.clearT++;
