@@ -6782,8 +6782,11 @@ function happyMother(g) {
       ctx.save(); ctx.translate(cx + dx, cy + dy); ctx.rotate((dy > 0 ? 0.6 : -0.2) * (right ? -1 : 1) + wob); if (right) ctx.scale(-1, 1); if (dy > 0) ctx.scale(1, -1);
       draw(ctx, RIG('mzPetal' + k), 0, 0, { scale: 0.75 }); ctx.restore();
     });
+    // her hands: the right one waves hello the whole time, at bye-bye both wave fast
+    const bye = t > FRIEND_TIME;
     const body = tintImage(IMG[RIG('mzBody')[0]], '#ff8ad0', 0.45, 'mzHappy');
     if (body) { ctx.save(); ctx.translate(cx, cy); ctx.scale(0.9 * bounce, 0.9 / bounce); ctx.drawImage(body, -body.width / 2, -body.height / 2); ctx.restore(); }
+    for (const s of bye ? [-1, 1] : [1]) waveHand(ctx, cx + s * 118, cy + 10, s, t, bye ? 0.32 : t > 70 ? 0.16 : 0); // in front of everything, outside the body
     // the face: a big smiling closed eye (^), rosy cheeks, a happy mouth
     ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.fillStyle = '#ffe8f4'; ctx.beginPath(); ctx.ellipse(cx, cy, 52, 46, 0, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#6a2050'; ctx.lineWidth = 4; ctx.stroke();
@@ -6799,6 +6802,20 @@ function happyMother(g) {
     ctx.restore();
   };
   return g.spawn(e);
+}
+// an arm reaching up from her side with a round pink hand at the end, swinging left-right (a wave)
+function waveHand(ctx, x, y, side, t, speed) {
+  const a = -Math.PI / 2 + side * 0.75 + Math.sin(t * speed) * 0.55 * (speed ? 1 : 0), L = 92;
+  const ex = x + Math.cos(a) * L, ey = y + Math.sin(a) * L, mx = x + side * 26, my = y - 18;
+  ctx.save(); ctx.lineCap = 'round';
+  ctx.strokeStyle = '#6a2050'; ctx.lineWidth = 20; ctx.beginPath(); ctx.moveTo(x, y); ctx.quadraticCurveTo(mx, my, ex, ey); ctx.stroke();
+  ctx.strokeStyle = '#ff9ad8'; ctx.lineWidth = 14; ctx.stroke();
+  ctx.translate(ex, ey); ctx.rotate(a + Math.PI / 2); ctx.scale(1.35, 1.35);
+  ctx.fillStyle = '#ffb0e0'; ctx.strokeStyle = '#6a2050'; ctx.lineWidth = 3;
+  for (let i = 0; i < 4; i++) { const fa = -0.75 + i * 0.5; ctx.beginPath(); ctx.ellipse(Math.sin(fa) * 17, -Math.cos(fa) * 17, 6, 10, fa, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); } // fingers
+  ctx.beginPath(); ctx.ellipse(side * 16, 2, 6, 9, side * 0.9, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); // thumb
+  ctx.beginPath(); ctx.arc(0, 0, 16, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); // palm
+  ctx.restore();
 }
 function friendStep(g) {
   const r = g.parade;
