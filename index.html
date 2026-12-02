@@ -1471,11 +1471,11 @@ return { BGM, audio };
 })();
 
 __M['./input.js'] = (function () {
-// Keyboard + gamepad input. Buttons: up/down/left/right, shot(Z) sub(X) bomb(C) mode(Shift) pause(Esc), ok/cancel for menus.
+// Keyboard + gamepad input. Buttons: up/down/left/right, shot(Z) sub(X) mode(C / A) pause(Esc). (No Shift: pressing it 5 times opens Windows' Sticky Keys dialog), ok/cancel for menus.
 
 const KEYMAP = {
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
-  KeyZ: 'shot', KeyX: 'sub', KeyC: 'bomb', ShiftLeft: 'mode', ShiftRight: 'mode',
+  KeyZ: 'shot', KeyX: 'sub', KeyC: 'mode', KeyA: 'mode',
   Escape: 'pause', Enter: 'ok', Space: 'ok',
 };
 const BUTTONS = ['up', 'down', 'left', 'right', 'shot', 'sub', 'bomb', 'mode', 'pause', 'ok'];
@@ -1757,10 +1757,10 @@ const { SPR, draw } = __M['./assets.js'];
 const { audio } = __M['./audio.js'];
 const { TUNE, damage, hitAny, vib } = __M['./combat.js'];
 const { countLv3 } = __M['./progress.js'];
-const NAME = { beam: '通常ビーム', hammer: 'ハンマー', lockon: 'ロックオン', ice: 'アイス', drill: 'ドリル' };
-const COLOR = { beam: '#58a8ff', hammer: '#ff5a40', lockon: '#60ff90', ice: '#7ae8ff', drill: '#ffd040' };
+const NAME = { beam: '通常ビーム', hammer: 'ハンマー', lockon: 'ロックオン', ice: 'アイス', drill: 'ドリル', special: 'スペシャル' };
+const COLOR = { beam: '#58a8ff', hammer: '#ff5a40', lockon: '#60ff90', ice: '#7ae8ff', drill: '#ffd040', special: '#ff70e0' };
 // energy cost per level (the beam is free)
-const COST = { beam: [0, 0, 0, 0], hammer: [0, 2, 4, 8], lockon: [0, 2, 4, 8], ice: [0, 2, 4, 8], drill: [0, 2, 4, 8] };
+const COST = { beam: [0, 0, 0, 0], hammer: [0, 2, 4, 8], lockon: [0, 2, 4, 8], ice: [0, 2, 4, 8], drill: [0, 2, 4, 8], special: [0, 0, 0, 0] };
 const WEAPON = { NAME, COLOR, COST };
 const onScreen = (e) => e.cy > -30 && e.cy < 500 && e.cx > -30 && e.cx < 670;
 
@@ -2040,7 +2040,19 @@ const drill = {
   },
 };
 
-const WEAPONS = { beam, hammer, lockon, ice, drill };
+// ---------------------------------------------------------------- スペシャル (the ending only): every weapon at once,
+// no energy. Charging locks like the lock-on; releasing fires beam + hammer + ice + drill + lock-on lasers together.
+const special = {
+  charging(g, ch, x, y) { lockon.charging(g, ch, x, y); },
+  release(g, ch, x, y, lv, mul) {
+    for (const w of [beam, hammer, ice, drill, lockon]) w.release(g, ch, x, y, lv, mul);
+    g.kid.pop(['', 'ぜんぶ うち!', 'ぜんぶ うち!!', 'スペシャル ぜんぶ うち!!!'][lv], x, y - 80, 'rainbow', lv === 3 ? 'big' : 'normal');
+  },
+  update() {},
+  draw() {},
+};
+
+const WEAPONS = { beam, hammer, lockon, ice, drill, special };
 
 // Lv3 unlock counters that depend on how an enemy died (called from Game.killEnemy)
 function countKill(g, e) {
@@ -3158,6 +3170,7 @@ const FLOW = ['sparkBlue', 'sparkBlue', 'sparkWhite', 'sparkWhite']; // star fla
 const LVNAME = {
   beam: ['', 'Lv1 たま', 'Lv2 ビーム', 'Lv3 ごくぶとビーム'], hammer: ['', 'Lv1 なげる', 'Lv2 ぶんまわし', 'Lv3 ギガハンマー'],
   lockon: ['', 'Lv1 ロック2', 'Lv2 ロック6', 'Lv3 ぜんぶロック'], ice: ['', 'Lv1 アイス', 'Lv2 5方向', 'Lv3 ぜんぶ こおらせる'], drill: ['', 'Lv1 ドリル', 'Lv2 ダブル', 'Lv3 ギガドリル'],
+  special: ['', 'Lv1 ぜんぶ', 'Lv2 ぜんぶ', 'Lv3 ぜんぶ!!'],
 };
 
 class Charger {
@@ -3165,9 +3178,9 @@ class Charger {
     this.g = g; this.t = 0; this.level = 0; this.lvT = 0; this.atks = []; this.ring = 0; this.locks = new Set();
     this.energy = {}; for (const w of ['hammer', 'lockon', 'ice', 'drill']) this.energy[w] = TUNE.energyMax;
     this.regenT = 0; this.emptyT = 0;
-    this.weapon = this.weapons.includes(save.weapon) ? save.weapon : 'beam';
+    this.weapon = g.stageDef?.special ? 'special' : this.weapons.includes(save.weapon) ? save.weapon : 'beam';
   }
-  get weapons() { return ['beam', ...['hammer', 'ice', 'lockon', 'drill'].filter((w) => progress.weapons.includes(w))]; }
+  get weapons() { if (this.g.stageDef?.special) return ['special']; return ['beam', ...['hammer', 'ice', 'lockon', 'drill'].filter((w) => progress.weapons.includes(w))]; }
   get charging() { return this.t > 0; }
   color() { return WEAPON.COLOR[this.weapon]; }
   nextWeapon() {
@@ -3189,7 +3202,7 @@ class Charger {
   }
   // highest level allowed: Lv3 needs the unlock; special weapons also need the energy for it
   maxLevel() {
-    let m = hasLv3(this.weapon) ? 3 : 2;
+    let m = this.weapon === 'special' || hasLv3(this.weapon) ? 3 : 2;
     if (this.weapon !== 'beam') { const c = WEAPON.COST[this.weapon], e = this.energy[this.weapon]; while (m > 0 && c[m] > e) m--; }
     return m;
   }
@@ -3202,7 +3215,7 @@ class Charger {
     const holding = isHeld('shot') && p.alive && !g.mega?.active;
     if (!holding && g.t % TUNE.autoRate === 0) { g.shot(cx - 11, cy - 20, 90); g.shot(cx + 11, cy - 20, 90); audio.se('shot', 0.2); }
     if (holding) {
-      if (this.weapon !== 'beam' && this.maxLevel() === 0) { // out of energy
+      if (this.weapon !== 'beam' && this.weapon !== 'special' && this.maxLevel() === 0) { // out of energy
         if (!this.emptyT) { this.emptyT = 90; g.kid?.pop('エネルギーが ない! 通常モードで 回復', p.x, p.y - 60, '#fcc', 'small'); audio.se('cancel', 0.6); }
         return;
       }
@@ -3223,7 +3236,7 @@ class Charger {
       if (this.level > 0) {
         const just = this.lvT <= TUNE.justWin;
         if (just) { g.kid?.pop('JUST!', cx, cy - 50, '#ff4'); audio.se('levelUp2', 0.6); }
-        if (this.weapon !== 'beam') this.energy[this.weapon] -= WEAPON.COST[this.weapon][this.level];
+        if (this.weapon !== 'beam' && this.weapon !== 'special') this.energy[this.weapon] -= WEAPON.COST[this.weapon][this.level];
         g.stats && g.stats.release[this.level]++;
         WEAPONS[this.weapon].release(g, this, cx, cy, this.level, just ? TUNE.justMul : 1);
       }
@@ -3629,7 +3642,7 @@ function heart(ctx, x, y, r, color, blink) {
 }
 
 // weapon panel (top-left, under the MEGA gauge): the selected weapon, its energy, and the other weapons as dots.
-// While the normal beam is selected the special weapons recharge: shown with a "回復中" mark. Tap / Shift to switch.
+// While the normal beam is selected the special weapons recharge: shown with a "回復中" mark. Tap / C to switch.
 function weaponPanel(ctx, g) {
   const ch = g.charger, list = ch.weapons;
   if (list.length < 2) return;
@@ -3826,6 +3839,7 @@ function tintedShip(ship, w) {
 
 // gear drawn over the ship; cx, cy = the ship's centre on screen, s = size (1 normal), t = time
 function drawGear(ctx, w, cx, cy, s, t, bank = 0) {
+  if (w === 'special') { for (const k of ['ice', 'lockon', 'drill']) drawGear(ctx, k, cx, cy, s, t, bank); return; } // every weapon's gear at once
   const col = WEAPON.COLOR[w];
   ctx.save(); ctx.translate(cx, cy); ctx.rotate(-bank * 0.12); ctx.scale(s, s);
   if (w === 'beam') {
@@ -3993,6 +4007,7 @@ class Game {
 
   // Lv3 unlocked: the big show (queued if one is already playing)
   unlockLv3(w) {
+    if (this.stageDef.special) return; // (the ending has every weapon at full power already)
     if (this.freeze?.active) { (this.unlockQueue = this.unlockQueue || []).push(w); return; }
     this.freeze = new Lv3Show(this, w);
   }
@@ -5367,7 +5382,7 @@ const stageMagma = {
   onContinue: (g) => { g.geysers = []; if (g.frame >= 2830) g.midDone = true; },
 };
 
-return { emberLine, lavaRock, geyser, volcanoTurtle, magmaDragon, stageMagma };
+return { emberLine, slimes, turtles, bats, lavaRock, geyser, volcanoTurtle, magmaDragon, stageMagma };
 })();
 
 __M['./stageIce.js'] = (function () {
@@ -5760,7 +5775,7 @@ const stageIce = {
   onContinue: (g) => { g.wind = null; g.windNow = 0; if (g.frame >= 2830) g.midDone = true; },
 };
 
-return { clump, icicles, wall, iceberg, frostBeetle, stageIce };
+return { clump, jellies, hermits, icicles, wall, iceberg, frostBeetle, stageIce };
 })();
 
 __M['./stageThunder.js'] = (function () {
@@ -6038,7 +6053,7 @@ const stageThunder = {
   onContinue: (g) => { g.hazards = []; if (g.frame >= 2830) g.midDone = true; },
 };
 
-return { lightning, pairs, thunderEel, stageThunder };
+return { lightning, pairs, tonbos, clouds, urchin, thunderEel, stageThunder };
 })();
 
 __M['./stageJunk.js'] = (function () {
@@ -6302,7 +6317,7 @@ const stageJunk = {
   onContinue: (g) => { g.hazards = []; if (g.frame >= 2830) g.midDone = true; },
 };
 
-return { press, vee, saws, junkGolem, stageJunk };
+return { press, vee, saws, turrets, junkGolem, stageJunk };
 })();
 
 __M['./stageFinal.js'] = (function () {
@@ -6665,6 +6680,107 @@ const WEAPON_INFO = {
 return { TUTORIAL, PLANETS, FINAL, stageById, WEAPON_INFO };
 })();
 
+__M['./stageEnding.js'] = (function () {
+// The ending (after the mother): a playable staff roll. The ship can't be hurt and carries the スペシャル weapon
+// (every weapon at once, no energy). The monsters of every planet come at it in the order you met them, then the
+// four bosses parade one last time (weak), then THE END. The credits roll up behind the play (drawn in the
+// background, so enemies and bullets stay on top).
+const { SPR, draw } = __M['./assets.js'];
+const { audio } = __M['./audio.js'];
+const { freeImg, ready } = __M['./free.js'];
+const { RIG } = __M['./rig.js'];
+const { armor, darter, rock, sniper, swarmGroup } = __M['./monsters.js'];
+const { makeTable } = __M['./stagekit.js'];
+const { bats, emberLine, magmaDragon, slimes, turtles } = __M['./stageMagma.js'];
+const { clump, frostBeetle, hermits, jellies } = __M['./stageIce.js'];
+const { pairs, thunderEel, tonbos, urchin } = __M['./stageThunder.js'];
+const { junkGolem, saws, turrets, vee } = __M['./stageJunk.js'];
+const END_AT = 3700; // frame of THE END
+const waves = [];
+const at = (f, fn) => waves.push([f, fn]);
+const say = (text, color = '#fff') => (g) => g.kid.pop(text, 320, 380, color, 'hint');
+
+// ---- the parade
+at(70, (g) => { g.kid.pop('スペシャル モード!', 320, 220, 'rainbow', 'huge'); g.kid.pop('ぜんぶの 武器が つかいほうだい! しなない!', 320, 380, '#fff', 'hint'); });
+// はじまりの宙域
+at(200, (g) => { for (let i = 0; i < 6; i++) g.spawn(rock(80 + Math.random() * 480, -60 - Math.random() * 200, 1.5 + Math.random() * 1.5, i === 0)); });
+at(300, (g, X) => swarmGroup(g, X, 160, 480, 170, 10)); at(420, (g) => { g.spawn(darter(-40, -40, 1)); g.spawn(darter(680, -40, -1)); });
+at(520, (g) => { g.spawn(armor(200, -80, 110)); g.spawn(armor(440, -80, 140)); }); at(600, (g) => g.spawn(sniper(320, -60, 90)));
+// マグマ星
+at(760, say('マグマ星の みんな', '#ff8a50')); at(800, emberLine(160, 1)); at(820, emberLine(480, -1));
+at(940, slimes(200, 440)); at(1060, bats([-40, 1], [680, -1])); at(1180, turtles(320)); at(1200, emberLine(320, 1, 10, 200));
+// こおり星
+at(1360, say('こおり星の みんな', '#9ff0ff')); at(1400, clump(440, 420, 180)); at(1500, jellies(160, 320, 480));
+at(1620, hermits(200, 440)); at(1700, clump(200, 220, 170, 10));
+// かみなり星
+at(1860, say('かみなり星の みんな', '#c8ff60')); at(1900, pairs(160, 1, 3)); at(1980, tonbos([-40, 1], [680, -1]));
+at(2080, (g, X) => { g.spawn(urchin(X(200))); g.spawn(urchin(X(440), 160)); }); at(2160, pairs(400, -1, 3));
+// ジャンク要さい
+at(2320, say('ジャンク要さいの みんな', '#ffd060')); at(2360, vee(200, 7)); at(2380, vee(440, 7, -1));
+at(2480, turrets(140, 500)); at(2560, saws([-20, 1], [660, -1])); at(2640, vee(320, 9));
+// the four bosses, one last time
+at(2800, say('ボスたちも あいさつに きた!', '#f8c'));
+at(2860, (g) => { g.parade = { i: 0, at: g.t }; g.mid = {}; g.midDone = false; });
+at(3080, (g) => { g.theEnd = true; audio.lab('title_hit1', 0.9); });
+
+const PARADE = [magmaDragon, frostBeetle, thunderEel, junkGolem];
+function paradeStep(g) {
+  const r = g.parade;
+  if (!r || r.i >= PARADE.length) return;
+  // a boss that is still up after 12 s says bye by itself (the ending never gets stuck)
+  if (g.boss && g.t - r.since > 720 && g.boss.cs !== 'dying') { g.boss.hp = -1; g.kid.pop('またね!', g.boss.x, g.boss.y + 80, '#fff', 'big'); }
+  if (g.boss || g.t < r.at) return;
+  const e = PARADE[r.i](g, (x) => x);
+  r.since = g.t;
+  e.maxHp = e.hp = Math.max(8, Math.round(e.maxHp * 0.12));
+  e.weak = () => 1; // every weapon works, no weak point to wait for
+  e.rematchOpt = { onDead: (g) => { r.i++; r.at = g.t + 40; if (r.i >= PARADE.length) { g.midDone = true; g.kid.pop('みんな ありがとう!', 320, 240, 'rainbow', 'huge'); } } };
+  g.boss = e; g.battle = true;
+}
+const table = makeTable(waves, { pre: paradeStep, hold: [2870, 2990], bgm: 'title' });
+
+// ---- the staff roll (rises behind the play)
+const ROLL = [
+  ['マザーを たおした!', 30, '#ff4'], ['', 20], ['うちゅうの かいじゅうたちは', 22], ['遠くへ にげていった', 22], ['', 20],
+  ['マグマ星も こおり星も', 22], ['かみなり星も ジャンク要さいも', 22], ['しずかに なった', 22], ['', 60],
+  ['メガバースト', 40, '#ff4'], ['MEGA BURST', 22, '#fc6'], ['', 60],
+  ['音楽', 16, '#9cf'], ['魔王魂', 22], ['', 40],
+  ['こうか音', 16, '#9cf'], ['効果音ラボ', 22], ['Kenney', 22], ['', 40],
+  ['絵', 16, '#9cf'], ['Kenney', 20], ['Prime_8', 20], ['Screaming Brain Studios', 20], ['', 40],
+  ['元に なった ゲーム', 16, '#9cf'], ['春王 (2007)', 22], ['', 60],
+  ['テストプレイ', 16, '#9cf'], ['いちばんの プレイヤー きみ!', 22], ['', 80],
+  ['あそんでくれて ありがとう!', 28, '#8f8'],
+];
+const ROLL_H = ROLL.reduce((h, [, size = 20]) => h + size + 18, 0);
+const NEB = freeImg('bg/nebula.jpg'), STARS = freeImg('bg/stars.jpg');
+const PLANET_PASS = [['magmaPlanet', 760], ['icePlanet', 1360], ['thunderPlanet', 1860], ['fortress', 2320]];
+
+function drawBg(ctx, g) {
+  ctx.fillStyle = '#05030c'; ctx.fillRect(0, 0, 640, 480);
+  const t = g.t;
+  if (ready(NEB)) { const y = (t * 0.4) % 480; ctx.drawImage(NEB, 0, y - 480, 640, 480); ctx.drawImage(NEB, 0, y, 640, 480); }
+  if (ready(STARS)) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.7; const y = (t * 1.6) % 480; ctx.drawImage(STARS, 0, y - 480, 640, 480); ctx.drawImage(STARS, 0, y, 640, 480); ctx.restore(); }
+  // each planet drifts past while its monsters come
+  for (const [key, f0] of PLANET_PASS) {
+    const y = -220 + (g.frame - f0 + 100) * 0.6;
+    if (y > -260 && y < 760) { ctx.save(); ctx.globalAlpha = 0.5; draw(ctx, RIG(key), f0 % 2 ? 90 : 550, y, { scale: 0.32, rot: t * 0.002 }); ctx.restore(); }
+  }
+  // the credits: they rise so that the last line passes the middle just before the boss parade ends
+  let y = 520 - g.t * (ROLL_H + 300) / 3400; // (by time: it keeps rolling during the boss parade too)
+  ctx.save(); ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+  for (const [s, size = 20, color = '#fff'] of ROLL) {
+    if (s && y > -40 && y < 540) { ctx.font = `bold ${size}px sans-serif`; ctx.globalAlpha = 0.85; ctx.lineWidth = Math.max(3, size / 5); ctx.strokeStyle = 'rgba(0,0,0,0.8)'; ctx.strokeText(s, 320, y); ctx.fillStyle = color; ctx.fillText(s, 320, y); }
+    y += size + 18;
+  }
+  ctx.restore();
+}
+
+const stageEnding = { id: 'ending', special: true, table, drawBg, checkpoints: [0], bgm: 'title', shadow: () => 0.4 };
+
+
+return { END_AT, stageEnding };
+})();
+
 __M['./scenes.js'] = (function () {
 // Screens: Boot -> Title -> (Tutorial) -> Stage select -> Boss intro -> Play -> Result -> Stage select ...
 // Everything is drawn with fonts and code (no image of the original game).
@@ -6679,6 +6795,7 @@ const { SPR, draw } = __M['./assets.js'];
 const { RIG } = __M['./rig.js'];
 const { LV3_GOAL, LV3_TEXT, clearedCount, progress, resetProgress, saveProgress } = __M['./progress.js'];
 const { FINAL, PLANETS, TUTORIAL, WEAPON_INFO } = __M['./stages.js'];
+const { stageEnding } = __M['./stageEnding.js'];
 let go = () => { };
 function setRouter(fn) { go = fn; }
 const GAME_TITLE = 'MEGA BURST';
@@ -6806,7 +6923,7 @@ class TitleScene {
       menu(ctx, ['消す', 'やめる'], this.erase.cur, W / 2, 330);
     }
     if (this.done > 0) { ctx.save(); ctx.globalAlpha = Math.min(1, this.done / 30); label(ctx, 'セーブデータを 消しました', W / 2, 240, 26, '#fff'); ctx.restore(); }
-    text(ctx, portrait() ? '下の パッド: ゆびで いどう / ためボタン長おし: ためうち' : hasTouch() ? '左: いどう / 右長おし: ためうち / 右下: メガ' : 'やじるし: いどう / Z長おし: ためうち / X: メガ / Shift: 武器 / Esc: ポーズ', W / 2, 462, { size: 13, align: 'center', color: '#aaa' });
+    text(ctx, portrait() ? '下の パッド: ゆびで いどう / ためボタン長おし: ためうち' : hasTouch() ? '左: いどう / 右長おし: ためうち / 右下: メガ' : 'やじるし: いどう / Z長おし: ためうち / X: メガ / C: 武器 / Esc: ポーズ', W / 2, 462, { size: 13, align: 'center', color: '#aaa' });
   }
 }
 
@@ -7070,7 +7187,7 @@ class ResultScene {
       ctx.save(); ctx.globalAlpha = k;
       ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(60, 380, 520, 64); ctx.strokeStyle = info.color; ctx.lineWidth = 3; ctx.strokeRect(60, 380, 520, 64);
       label(ctx, `新しい武器: ${info.name}!`, W / 2, 412, 28, '#fff');
-      text(ctx, portrait() ? '「武器」ボタンで きりかえ' : hasTouch() ? '左上の アイコンで きりかえ' : 'Shift で きりかえ', W / 2, 436, { size: 14, align: 'center', color: info.color });
+      text(ctx, portrait() ? '「武器」ボタンで きりかえ' : hasTouch() ? '左上の アイコンで きりかえ' : 'C で きりかえ', W / 2, 436, { size: 14, align: 'center', color: info.color });
       ctx.restore();
     }
     if (t > 280 && Math.floor(t / 25) % 2) text(ctx, hasTouch() ? 'タップ' : 'Z', W - 20, 470, { size: 14, align: 'right', color: '#8f8' });
@@ -7082,40 +7199,38 @@ function star(ctx, x, y, r, color) {
   ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
 }
 
-// ---------------------------------------------------------------- ending: the ship flies home past the four planets,
-// the story and the credits roll up, THE END. Input is ignored for the first 10 s (so a held button can't skip it).
-const ENDING = [
-  ['マザーを たおした!', 30, '#ff4'], ['', 20], ['うちゅうの かいじゅうたちは', 22], ['遠くへ にげていった', 22], ['', 20],
-  ['マグマ星も こおり星も', 22], ['かみなり星も ジャンク要さいも', 22], ['しずかに なった', 22], ['', 40],
-  ['MEGA BURST', 34, '#ff4'], ['', 30],
-  ['音楽', 16, '#9cf'], ['魔王魂', 20], ['', 14],
-  ['こうか音', 16, '#9cf'], ['効果音ラボ / Kenney', 20], ['', 14],
-  ['絵', 16, '#9cf'], ['Kenney / Prime_8 / Screaming Brain Studios', 18], ['', 14],
-  ['元に なった ゲーム', 16, '#9cf'], ['春王 (2007)', 20], ['', 40],
-  ['あそんでくれて ありがとう!', 26, '#8f8'],
-];
+// ---------------------------------------------------------------- ending: a playable staff roll (stageEnding.js).
+// The ship can't be hurt and has the スペシャル weapon; every planet's monsters and the four bosses come one last
+// time while the credits roll, then THE END with the total score. A button press ends it only after THE END.
 class EndingScene {
-  constructor() { this.t = 0; audio.playBgm('result'); this.total = progress.power || 0; progress.ending = true; saveProgress(); }
+  constructor() {
+    this.t = 0; this.endT = 0; this.total = progress.power || 0; progress.ending = true; saveProgress();
+    this.game = new Game(stageEnding); this.game.noDamage = true; this.game.lives = 99;
+  }
+  get touchGame() { return !this.game.theEnd; }
   update() {
     this.t++;
-    if (this.t > 600 && (decide() || takeTap())) { audio.stopBgm(); go(new TitleScene()); }
-    if (this.t > 3000) { audio.stopBgm(); go(new TitleScene()); }
+    const g = this.game;
+    g.p.life = 255; g.p.alive = true; // (never dies)
+    g.update();
+    if (g.theEnd) {
+      this.endT++;
+      if (this.endT === 1) this.total = progress.power || 0;
+      if ((this.endT > 180 && (decide() || takeTap())) || this.endT > 900) { audio.stopBgm(); go(new TitleScene()); }
+    }
   }
   draw(ctx) {
-    const t = this.t;
-    backdrop(ctx, t, 'rgba(0,0,20,0.3)');
-    // the four planets drift past
-    PLANETS.forEach((s, i) => { const y = ((t * 0.5 + i * 260) % 1100) - 160; planet(ctx, i % 2 ? 540 : 100, y, 40, s.color, t, s.planetKey); });
-    if (ready(SHIP)) { ctx.save(); ctx.translate(W / 2 + Math.sin(t * 0.02) * 40, 380 + Math.sin(t * 0.03) * 8); ctx.drawImage(SHIP, -76 * 0.45, -128 * 0.45, 152 * 0.45, 256 * 0.45); ctx.restore(); }
-    let y = 500 - t * 0.7;
-    for (const [s, size = 20, color = '#fff'] of ENDING) { if (y > -40 && y < 520 && s) text(ctx, s, W / 2, y, { size, align: 'center', color }); y += size + 16; }
-    if (y < 200) { // THE END
-      const k = Math.min(1, (200 - y) / 60);
-      ctx.save(); ctx.globalAlpha = k; label(ctx, 'THE END', W / 2, 200, 56, '#ff4'); text(ctx, `ぜんぶの スコア ${fmt(this.total)}`, W / 2, 250, { size: 20, align: 'center', color: '#cff' }); ctx.restore();
-    }
-    if (t > 600 && Math.floor(t / 25) % 2) text(ctx, hasTouch() ? 'タップで タイトルへ' : 'Z で タイトルへ', W - 20, 470, { size: 13, align: 'right', color: '#8f8' });
+    this.game.draw(ctx);
+    if (!this.game.theEnd) return;
+    const k = Math.min(1, this.endT / 60);
+    ctx.save(); ctx.globalAlpha = k * 0.6; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = k;
+    label(ctx, 'THE END', W / 2, 210, 60, '#ff4');
+    text(ctx, `ぜんぶの スコア ${fmt(this.total)}`, W / 2, 262, { size: 22, align: 'center', color: '#cff' });
+    ctx.restore();
+    if (this.endT > 180 && Math.floor(this.endT / 25) % 2) text(ctx, hasTouch() ? 'タップで タイトルへ' : 'Z で タイトルへ', W - 20, 470, { size: 13, align: 'right', color: '#8f8' });
   }
 }
+
 return { setRouter, GAME_TITLE, BootScene, TitleScene, SelectScene, IntroScene, PlayScene, ResultScene, EndingScene };
 })();
 
