@@ -1731,7 +1731,7 @@ try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s) data = {
 
 const progress = data;
 function saveProgress() { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch { /* ignore */ } }
-function resetProgress() { Object.assign(data, fresh()); saveProgress(); }
+function resetProgress() { for (const k of Object.keys(data)) delete data[k]; Object.assign(data, fresh()); saveProgress(); } // (every key: also the ones added later, like power)
 const hasLv3 = (w) => !!data.lv3[w];
 const clearedCount = () => ['magma', 'ice', 'thunder', 'junk'].filter((k) => data.cleared[k]).length;
 // count toward a Lv3 unlock; returns true the moment the goal is reached
@@ -6726,10 +6726,26 @@ class BootScene {
 class TitleScene {
   constructor() {
     this.t = 0; this.cur = 0; audio.playBgm('title');
-    this.items = progress.tutorial ? ['つづきから', 'はじめから', 'れんしゅう'] : ['はじめる', 'れんしゅう'];
+    // れんしゅう appears once the whole game is cleared; データを 消す once there is something saved
+    this.items = progress.tutorial ? ['つづきから', 'はじめから'] : ['はじめる'];
+    if (progress.cleared.final) this.items.push('れんしゅう');
+    if (progress.tutorial) this.items.push('データを 消す');
   }
   update() {
     this.t++;
+    if (this.erase) { // erase the save: asked twice, the cursor starts on "やめる" both times
+      this.erase.cur = moveCursor(this.erase.cur, 2);
+      const r = tapRow(2, W / 2, 330);
+      if (r >= 0) this.erase.cur = r;
+      if (cancel()) { this.erase = null; return; }
+      if (decide() || r >= 0) {
+        if (this.erase.cur === 1) { this.erase = null; audio.se('cancel', 0.6); }
+        else if (this.erase.step === 1) { this.erase = { step: 2, cur: 1 }; audio.se('warning', 0.5); }
+        else { resetProgress(); audio.se('bossDown', 0.6); const t = new TitleScene(); t.done = 150; go(t); }
+      }
+      return;
+    }
+    if (this.done > 0) this.done--;
     if (this.confirm) { // "really start over?"
       this.confirm.cur = moveCursor(this.confirm.cur, 2);
       const r = tapRow(2, W / 2, 330);
@@ -6748,6 +6764,7 @@ class TitleScene {
       if (it === 'はじめる') go(new PlayScene(TUTORIAL));
       if (it === 'はじめから') this.confirm = { cur: 1 };
       if (it === 'れんしゅう') location.search = '?practice';
+      if (it === 'データを 消す') this.erase = { step: 1, cur: 1 };
     }
   }
   draw(ctx) {
@@ -6777,6 +6794,18 @@ class TitleScene {
       text(ctx, '(あつめた 武器も きえるよ)', W / 2, 280, { size: 16, align: 'center', color: '#fcc' });
       menu(ctx, ['やりなおす', 'やめる'], this.confirm.cur, W / 2, 330);
     }
+    if (this.erase) {
+      ctx.fillStyle = 'rgba(30,0,0,0.85)'; ctx.fillRect(0, 0, W, H);
+      if (this.erase.step === 1) {
+        text(ctx, 'セーブデータを 消す?', W / 2, 230, { size: 24, align: 'center' });
+        text(ctx, '(クリアした 星・武器・スコアが ぜんぶ 消えるよ)', W / 2, 266, { size: 15, align: 'center', color: '#fcc' });
+      } else {
+        label(ctx, 'もう一度 きくよ!', W / 2, 220, 30, '#f66');
+        text(ctx, '本当に 消して いい? もとに もどせないよ', W / 2, 266, { size: 18, align: 'center', color: '#fcc' });
+      }
+      menu(ctx, ['消す', 'やめる'], this.erase.cur, W / 2, 330);
+    }
+    if (this.done > 0) { ctx.save(); ctx.globalAlpha = Math.min(1, this.done / 30); label(ctx, 'セーブデータを 消しました', W / 2, 240, 26, '#fff'); ctx.restore(); }
     text(ctx, portrait() ? '下の パッド: ゆびで いどう / ためボタン長おし: ためうち' : hasTouch() ? '左: いどう / 右長おし: ためうち / 右下: メガ' : 'やじるし: いどう / Z長おし: ためうち / X: メガ / Shift: 武器 / Esc: ポーズ', W / 2, 462, { size: 13, align: 'center', color: '#aaa' });
   }
 }
@@ -6817,9 +6846,15 @@ class SelectScene {
   update() {
     this.t++;
     const n = this.final ? 5 : 4;
-    if (isPressed('left') || isPressed('right')) { this.cur = this.cur === 4 ? 0 : this.cur ^ 1; audio.se('cursor', 0.5); }
-    if (isPressed('up') || isPressed('down')) { this.cur = this.cur === 4 ? 0 : this.cur ^ 2; audio.se('cursor', 0.5); }
-    if (this.final && (isPressed('mode'))) { this.cur = 4; audio.se('cursor', 0.5); }
+    // keys: left/right inside a row; up/down between the rows, passing the mother ship in the middle once it is open
+    const prev = this.cur;
+    if (this.cur < 4) this.col = this.cur & 1;
+    const col = this.col || 0;
+    if (isPressed('left') || isPressed('right')) this.cur = this.cur === 4 ? (isPressed('left') ? 0 : 1) : this.cur ^ 1;
+    else if (isPressed('down')) this.cur = this.cur === 4 ? 2 + col : this.cur < 2 ? (this.final ? 4 : this.cur + 2) : this.final ? 4 : this.cur - 2;
+    else if (isPressed('up')) this.cur = this.cur === 4 ? col : this.cur >= 2 ? (this.final ? 4 : this.cur - 2) : this.final ? 4 : this.cur + 2;
+    if (this.final && isPressed('mode')) this.cur = 4;
+    if (this.cur !== prev) audio.se('cursor', 0.5);
     const tp = takeTap();
     let launch = decide();
     if (tp) {
@@ -7089,6 +7124,7 @@ __M['./practice.js'] = (function () {
 const { TUNE } = __M['./combat.js'];
 const { audio } = __M['./audio.js'];
 const { Game } = __M['./game.js'];
+const { hasTouch, isPressed, takeTap } = __M['./input.js'];
 const { armor, darter, rock, sniper, swarmGroup } = __M['./monsters.js'];
 // a new wave every 90 frames: every kind of enemy in turn
 function table(g, f) {
@@ -7146,10 +7182,17 @@ class PracticeScene {
   get touchGame() { return true; }
   update() {
     const g = this.game;
+    // back to the title: Esc / the pause button / a tap on "< もどる" (the page reloads without ?practice)
+    const tp = takeTap();
+    if (isPressed('pause') || (tp && tp.y < 40 && tp.x < 130)) { audio.stopBgm(); this.leaving = true; if (typeof location !== 'undefined') location.href = location.pathname; return; }
     g.p.life = 255; // practice: never dies
     g.update();
   }
-  draw(ctx) { this.game.draw(ctx); }
+  draw(ctx) {
+    this.game.draw(ctx);
+    ctx.save(); ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, 130, 34);
+    ctx.font = 'bold 15px sans-serif'; ctx.fillStyle = '#fff'; ctx.fillText(hasTouch() ? '< もどる' : '< もどる (Esc)', 10, 23); ctx.restore();
+  }
 }
 
 return { practiceStage, PracticeScene };
