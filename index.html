@@ -6,7 +6,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>MEGA BURST（仮）</title>
+<title>メガバースト MEGA BURST</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   html, body, canvas { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
@@ -7257,7 +7257,7 @@ loadImages((p) => { boot.textContent = `Loading... ${Math.round(p * 100)}%`; })
     scene = q.has('practice') ? new PracticeScene() : st ? new PlayScene(st, { startFrame: +(q.get('at') || 0) }) : new BootScene();
     // debug hooks for testing in the console
     if (q.has('auto')) setAuto(true);
-    window.__haruou = { get scene() { return scene; }, set scene(s) { scene = s; }, step: (n) => { for (let i = 0; i < n; i++) tick(); }, auto: setAuto };
+    window.__megaburst = { get scene() { return scene; }, set scene(s) { scene = s; }, step: (n) => { for (let i = 0; i < n; i++) tick(); }, auto: setAuto };
     requestAnimationFrame(frame);
   })
   .catch((e) => { boot.textContent = String(e); });
